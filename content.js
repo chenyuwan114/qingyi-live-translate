@@ -117,8 +117,17 @@
   }
   function status(value) { $('status').textContent = value || ''; }
   function stop() { mode = null; if (timer) clearInterval(timer); timer = null; if (host.matches(':popover-open')) host.hidePopover(); host.remove(); lastSource = ''; queuedText = ''; sequence++; translator?.reset(); translator = null; }
+  function cleanCaptionText(text) {
+    return String(text || '')
+      .replace(/<[^>]*>/g, '')
+      // HLS/WebVTT thumbnail sprites use image URLs followed by #xywh=x,y,w,h.
+      // Remove only that resource-reference form; ordinary spoken URLs remain.
+      .replace(/(?:https?:\/\/)?[^\s<>"']*?\.(?:avif|bmp|gif|jpe?g|png|svg|webp)(?:\?[^\s<>"'#]*)?#xywh=\d+(?:,\d+){3}(?:[),.;!?]+)?/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
   function normalize(text) {
-    return (text || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 400);
+    return cleanCaptionText(text).slice(0, 400);
   }
   function applyTerminology(source, translation) {
     // Chrome's built-in model is general-purpose. In this software/AI context,
@@ -143,8 +152,10 @@
         if (data) {
           let group = [];
           for (const cue of data.captions) {
-            group.push(cue);
-            if (/[.!?。！？]["']?$/.test(cue.text.trim()) || group.length >= 5) {
+            const text = cleanCaptionText(cue.text);
+            if (!text) continue;
+            group.push({...cue, text});
+            if (/[.!?。！？]["']?$/.test(text) || group.length >= 5) {
               timedCaptions.push({start: group[0].startInSeconds, end: group.at(-1).endInSeconds,
                 text: group.map(part => part.text).join(' ')});
               group = [];
@@ -158,7 +169,7 @@
     const time = video.currentTime;
     const index = timedCaptions.findIndex(item => time >= item.start && time < item.end);
     const group = timedCaptions[index];
-    return group?.text || '';
+    return cleanCaptionText(group?.text || '');
   }
   async function drainTranslations() {
     if (translating || !isTop) return;
@@ -199,10 +210,12 @@
     const candidates = [];
     for (const video of document.querySelectorAll('video')) {
       for (const track of video.textTracks) {
-        if (track.mode === 'disabled') continue;
+        const kind = String(track.kind || '').toLowerCase();
+        if (track.mode === 'disabled' || !['subtitles', 'captions'].includes(kind)) continue;
         for (const cue of track.activeCues || []) {
           const lang = (track.language || '').toLowerCase();
-          if (!lang || lang.startsWith('en')) candidates.push(cue.text);
+          const text = cleanCaptionText(cue.text);
+          if ((!lang || lang.startsWith('en')) && text) candidates.push(text);
         }
       }
     }
@@ -234,7 +247,7 @@
         const found = [...currentRoot.querySelectorAll(selector)].filter(el => el.getClientRects().length && !el.closest('#qingyi-root'));
         if (found.length) {
           const leaves = found.filter(el => !found.some(other => other !== el && el.contains(other)));
-          const text = leaves.map(el => el.textContent.trim()).filter(Boolean).join(' ');
+          const text = cleanCaptionText(leaves.map(el => el.textContent.trim()).filter(Boolean).join(' '));
           if (text.length >= 10 && /[a-z]{2}/i.test(text)) return text;
         }
       }
